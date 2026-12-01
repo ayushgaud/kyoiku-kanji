@@ -141,6 +141,10 @@ main{padding:0 14px calc(96px + var(--safe-b))}
   font-size:14.5px; letter-spacing:.03em; font-weight:600;
 }
 #launch button:active{background:#332F22}
+#launch button.alt{
+  flex:0 0 auto; padding:13px 18px; background:#fff; color:var(--sumi);
+  border:1px solid var(--sumi);
+}
 #launch button[disabled]{opacity:.35}
 
 /* ---------- sheet (detail) ---------- */
@@ -311,11 +315,11 @@ section.mn .hint{
   width:100%; font:inherit; font-size:15px; padding:11px 12px; background:#fff;
   border:1px solid var(--rule); border-radius:0; color:var(--sumi);
 }
-.pane .go{
+.pane .go, .rv .go, .st-done .go{
   width:100%; margin-top:18px; padding:14px; background:var(--sumi); color:var(--paper);
   font-size:15px; font-weight:600; letter-spacing:.03em;
 }
-.pane .go[disabled]{opacity:.4}
+.pane .go[disabled], .rv .go[disabled]{opacity:.4}
 .pane .ghost{
   width:100%; margin-top:9px; padding:12px; border:1px solid var(--rule);
   color:var(--mist); font-size:13.5px; background:#fff;
@@ -388,6 +392,21 @@ nav#grades.levels{align-items:stretch}
 .oku{color:var(--mist)}
 .kunw .words .hit{color:inherit}
 
+/* Revise panel */
+.rv h2{font-family:var(--serif); font-weight:400; font-size:24px; margin:18px 0 4px}
+.rv > p{font-size:13.5px; color:var(--mist); line-height:1.55; margin:0 0 6px}
+.rv-row{margin-top:16px}
+.rv-row > span{display:block; font-size:13px; color:var(--mist); margin-bottom:6px}
+.rv .seg{width:100%}
+.rv .seg button{flex:1; font-family:inherit; font-size:13.5px; padding:9px 4px}
+.rv .from{font-size:14px; margin-top:16px}
+.rv .go{margin-top:22px}
+.missed{display:flex; flex-wrap:wrap; gap:6px; justify-content:center; margin:18px 0 4px}
+.missed button{
+  font-family:var(--serif); font-size:24px; width:46px; height:46px;
+  border:1px solid var(--rule); background:#fff;
+}
+
 /* JLPT scope for the WaniKani course */
 .jlpt{display:flex; margin:12px 0 0; border:1px solid var(--rule)}
 .jlpt button{
@@ -456,6 +475,7 @@ nav#grades.levels{align-items:stretch}
   .seg button,.course button{background:#1D1C14}
   .cell.st-locked span{color:#45443A}
   .jlpt button{background:#1D1C14}
+  #launch button.alt,.missed button{background:#1D1C14; color:var(--sumi); border-color:var(--rule)}
   .jlpt button[aria-selected="true"]{background:var(--sumi); color:var(--paper)}
   .course button[aria-selected="true"]{background:var(--sumi); color:var(--paper)}
   #stActions.flip .got{background:#1D1C14}
@@ -533,6 +553,7 @@ nav#grades.levels{align-items:stretch}
   <main><div id="notice" class="hidden"></div><p id="jlptNote" class="hidden"></p><div id="grid"></div></main>
   <div id="launch">
     <button id="studyBtn">Study this grade</button>
+    <button id="reviseBtn" class="alt">Revise</button>
   </div>
 </div>
 
@@ -652,7 +673,7 @@ function wordRows(list, ch){
       <span class="r">${esc(r)}</span><span class="g">${esc(g)}</span></li>`).join("")}</ul>`;
 }
 
-const BUILD = "2026-12-01c";
+const BUILD = "2026-12-01d";
 const WK_API = "https://api.wanikani.com/v2";
 const WK_REV = "20170710";
 
@@ -1690,6 +1711,7 @@ function buildSession(){
 const asItems = list => list.map(k => ({ k, sk: skill }));
 
 function startStudy(){
+  revising = false;
   session = course === "wk" && DATA.asgAt ? buildWkSession() : asItems(buildSession());
   sIdx = 0;
   if (!session.length) return;
@@ -1699,9 +1721,101 @@ function startStudy(){
   showCard();
 }
 
+/* =====================================================================
+   Revise: quiz any kanji, due or not. Shuffled; a miss comes back a few
+   cards later until you get it. The review schedule is never touched.
+   ===================================================================== */
+let revising = false, reviseTotal = 0, missed = [];
+const rvOpts = { which: "studied", range: "all" };
+
+function reviseList(){
+  return DATA.kanji.filter(k => {
+    if (!inCourse(k)) return false;
+    if (rvOpts.range === "here" && groupOf(k) !== cur()) return false;
+    const st = state(k.c);
+    if (rvOpts.which === "studied") return st !== "new";
+    if (rvOpts.which === "learning") return st === "learning";
+    if (rvOpts.which === "known") return st === "known";
+    return true;
+  });
+}
+
+function openRevise(){
+  const scrim = document.createElement("div"); scrim.className = "scrim";
+  const sheet = document.createElement("div"); sheet.className = "sheet rv";
+  sheet.setAttribute("role", "dialog"); sheet.setAttribute("aria-label", "Revise");
+  document.body.append(scrim, sheet);
+  document.body.style.overflow = "hidden";
+  const close = () => { scrim.remove(); sheet.remove(); document.body.style.overflow = ""; renderGrid(); };
+  scrim.onclick = close;
+  const seg = (key, opts) => `<div class="seg" data-key="${key}">${opts.map(([v, l]) =>
+    `<button data-v="${v}" aria-selected="${(key === "skill" ? skill : rvOpts[key]) === v}">${l}</button>`).join("")}</div>`;
+  const draw = () => {
+    const n = reviseList().length;
+    const where = course === "wk"
+      ? (rvOpts.range === "all" ? "every level" : `level ${cur()}`)
+      : (rvOpts.range === "all" ? "grades 1–3" : `grade ${cur()}`);
+    const scope = course === "wk" && jlpt !== "all" ? `N${jlpt} kanji` : "Kanji";
+    sheet.innerHTML = `
+      <div class="sheet-head"><span class="eyebrow">Revise</span>
+        <button data-close aria-label="Close">✕</button></div>
+      <h2>Quiz yourself, due or not</h2>
+      <p>Shuffled. Anything you miss comes back a few cards later until you get it.
+         Your review schedule stays exactly as it is.</p>
+      <div class="rv-row"><span>Which kanji</span>${seg("which",
+        [["studied","Studied"],["learning","Learning"],["known","Known"],["all","Everything"]])}</div>
+      <div class="rv-row"><span>From</span>${seg("range",
+        [["all", course === "wk" ? "All levels" : "All grades"],
+         ["here", course === "wk" ? `Level ${cur()}` : `Grade ${cur()}`]])}</div>
+      <div class="rv-row"><span>Direction</span>${seg("skill",
+        [["read","読 Kanji to meaning"],["write","書 Meaning to kanji"]])}</div>
+      <p class="from">${scope} from ${where}: <b>${n}</b></p>
+      <button class="go" data-go ${n ? "" : "disabled"}>${n ? `Revise ${n} kanji` : "Nothing matches"}</button>`;
+    sheet.querySelector("[data-close]").onclick = close;
+    sheet.querySelectorAll(".seg button").forEach(b => b.onclick = () => {
+      const key = b.parentElement.dataset.key;
+      if (key === "skill"){ skill = b.dataset.v; Store.set("skill", skill); renderNav(); }
+      else rvOpts[key] = b.dataset.v;
+      draw();
+    });
+    sheet.querySelector("[data-go]").onclick = () => { const list = reviseList(); close(); startRevise(list); };
+  };
+  draw();
+}
+
+function startRevise(list){
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  session = a.map(k => ({ k, sk: skill }));
+  revising = true; reviseTotal = a.length; missed = []; sIdx = 0;
+  if (!session.length) return;
+  if (skill === "write") prefetchStrokes(a.map(k => k.c));
+  $("#app").classList.add("hidden");
+  $("#study").classList.remove("hidden");
+  showCard();
+}
+
 async function showCard(){
   const seq = ++cardSeq;
   pad = null;
+  if (sIdx >= session.length && revising){
+    $("#stActions").classList.add("hidden");
+    $("#stBody").classList.remove("front");
+    $("#stCount").textContent = "";
+    const m = missed.slice();
+    $("#stBody").innerHTML =
+      `<div class="st-done"><b>おつかれさま</b>
+       <p style="color:var(--mist);font-size:14.5px">${reviseTotal} kanji revised. ${m.length
+         ? `${m.length} needed another try:` : "Every one right first time."}</p>
+       ${m.length ? `<div class="missed">${m.map(k =>
+           `<button data-c="${esc(k.c)}" aria-label="${esc(k.c)}">${esc(k.c)}</button>`).join("")}</div>
+         <button class="go" id="reviseMissed" style="margin-top:18px">Revise these ${m.length} again</button>` : ""}
+       </div>`;
+    $$("#stBody .missed button").forEach(b => b.onclick = () => openSheet(b.dataset.c));
+    const again = $("#reviseMissed");
+    if (again) again.onclick = () => startRevise(m);
+    return;
+  }
   if (sIdx >= session.length){
     $("#stActions").classList.add("hidden");
     $("#stBody").classList.remove("front");
@@ -1718,7 +1832,7 @@ async function showCard(){
   const mixed = session.some(x => x.sk !== sk);
   const label = !mixed ? "" : sk === "write"
     ? `<div class="qtype w">Write</div>` : `<div class="qtype">Meaning &amp; reading</div>`;
-  $("#stCount").textContent = `${sIdx + 1} / ${session.length}`;
+  $("#stCount").textContent = (revising ? "Revise · " : "") + `${sIdx + 1} / ${session.length}`;
   $("#stActions").classList.add("hidden");
   $("#stBody").classList.add("front");
   if (sk !== "write"){
@@ -1778,7 +1892,14 @@ function reveal(result){
 
 function answer(good){
   if (!revealed){ reveal(); return; }
-  grade(session[sIdx].k.c, good, session[sIdx].sk);
+  if (revising){
+    // No grading: bring a miss back a few cards later, and remember it.
+    const it = session[sIdx];
+    if (!good){
+      if (!missed.includes(it.k)) missed.push(it.k);
+      session.splice(Math.min(session.length, sIdx + 5), 0, { ...it });
+    }
+  } else grade(session[sIdx].k.c, good, session[sIdx].sk);
   $("#stActions").classList.remove("flip");
   suggest = true;
   sIdx++;
@@ -2016,7 +2137,8 @@ function wire(){
   $("#gearBtn").onclick = openSettings;
 
   // --- study
-  $("#stQuit").onclick  = () => { $("#study").classList.add("hidden"); enterApp(); };
+  $("#stQuit").onclick  = () => { revising = false; $("#study").classList.add("hidden"); enterApp(); };
+  $("#reviseBtn").onclick = openRevise;
   $("#stGot").onclick   = () => answer(true);
   $("#stAgain").onclick = () => answer(false);
   document.addEventListener("keydown", e => {
