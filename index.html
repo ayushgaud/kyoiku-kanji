@@ -435,6 +435,20 @@ nav#grades.levels{align-items:stretch}
 .ctx .ja .hit{color:var(--shu)}
 .ctx .en{font-size:13.5px; color:var(--mist); line-height:1.5}
 
+/* Speaker buttons */
+.spk{
+  display:inline-flex; align-items:center; justify-content:center; vertical-align:middle;
+  width:28px; height:28px; margin-left:4px; padding:0; color:var(--sage);
+  border-radius:50%; position:relative; top:-1px;
+}
+.spk svg{width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.8;
+  stroke-linecap:round; stroke-linejoin:round}
+.spk:active{background:var(--faint)}
+.spk.playing{color:var(--shu)}
+.wordtop .spk{width:40px; height:40px; margin-left:6px}
+.wordtop .spk svg{width:22px; height:22px}
+.voice{font-size:11.5px; color:var(--sage); margin-top:2px; min-height:1.4em}
+
 /* JLPT scope for the WaniKani course */
 .jlpt{display:flex; margin:12px 0 0; border:1px solid var(--rule)}
 .jlpt button{
@@ -705,6 +719,60 @@ function kunPrompt(k){
   const words = kunWords(k);
   return words.length ? words.map(v => kunReading(v.w, v.r)).join("\u3001") : esc(k.kun.join("\u3001"));
 }
+/* ---------- pronunciation ----------
+   Words play WaniKani's recordings; tapping again switches voice. Kanji
+   readings, and words without a recording (or offline), use the device's
+   Japanese voice, reading the kana so it can't misread the kanji. */
+const SPK_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18.3 6.5a8 8 0 0 1 0 11"/></svg>`;
+const canSpeak = () => "speechSynthesis" in window;
+function spkBtn(say, audios, label){
+  if (!audios && !canSpeak()) return "";
+  return `<button class="spk" data-say="${esc(say)}"${audios ? ` data-au="${esc(JSON.stringify(audios))}"` : ""}
+    aria-label="${esc(label || "Play pronunciation")}">${SPK_ICON}</button>`;
+}
+let nowPlaying = null;
+function stopAudio(){
+  if (nowPlaying){ try { nowPlaying.pause(); } catch(_){} nowPlaying = null; }
+  if (canSpeak()) speechSynthesis.cancel();
+  $$(".spk.playing").forEach(b => b.classList.remove("playing"));
+}
+function speak(text, btn){
+  if (!canSpeak() || !text) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "ja-JP"; u.rate = 0.9;
+  const v = speechSynthesis.getVoices().find(v => /^ja/i.test(v.lang));
+  if (v) u.voice = v;
+  u.onend = u.onerror = () => btn.classList.remove("playing");
+  btn.classList.add("playing");
+  speechSynthesis.speak(u);
+}
+function playBtn(btn){
+  stopAudio();
+  let au = null;
+  try { au = btn.dataset.au ? JSON.parse(btn.dataset.au) : null; } catch(_){}
+  if (!au || !au.length) return speak(btn.dataset.say, btn);
+  const i = (+btn.dataset.i || 0) % au.length;
+  btn.dataset.i = i + 1;
+  const a = new Audio(au[i][0]);
+  nowPlaying = a;
+  btn.classList.add("playing");
+  const done = () => btn.classList.remove("playing");
+  const fallback = () => { done(); if (nowPlaying === a){ nowPlaying = null; speak(btn.dataset.say, btn); } };
+  a.onended = done;
+  a.onerror = fallback;                       // offline, or the file moved
+  a.play().catch(fallback);
+  const who = btn.closest(".wordtop") && btn.closest(".wordtop").querySelector(".voice");
+  if (who && au[i][2]) who.textContent = `${au[i][2]}${au.length > 1 ? " · tap again for the other voice" : ""}`;
+}
+// Capture phase, so a speaker inside a word row plays instead of opening the word.
+document.addEventListener("click", e => {
+  const b = e.target.closest(".spk");
+  if (!b) return;
+  e.stopPropagation(); e.preventDefault();
+  playBtn(b);
+}, true);
+if (canSpeak()) speechSynthesis.getVoices();   // some browsers load voices lazily
+
 /* Words you haven't reached on WaniKani are pencilled in. */
 function wordRows(list, ch){
   return `<ul class="words">${list.map(v => {
@@ -713,10 +781,10 @@ function wordRows(list, ch){
       todo ? ' class="todo" title="Not studied on WaniKani yet"' : ""}>
       <b class="w">${[...v.w].map(c => c === ch ? `<span class="hit">${esc(c)}</span>`
                      : /[\u3040-\u30ff]/.test(c) ? `<span class="oku">${esc(c)}</span>` : esc(c)).join("")}</b>
-      <span class="r">${esc(v.r)}</span><span class="g">${esc(v.m)}</span></li>`; }).join("")}</ul>`;
+      <span class="r">${esc(v.r)}${spkBtn(v.r, v.au, `Play ${v.w}`)}</span><span class="g">${esc(v.m)}</span></li>`; }).join("")}</ul>`;
 }
 
-const BUILD = "2026-12-05b";
+const BUILD = "2026-12-05c";
 const WK_API = "https://api.wanikani.com/v2";
 const WK_REV = "20170710";
 
@@ -963,6 +1031,21 @@ async function sync(token){
    Assignments say which kanji you've had lessons on and where each sits in
    WaniKani's SRS. Nothing is ever sent back: your WaniKani reviews stay
    yours to do on WaniKani. */
+/* One MP3 per voice actor for the word's main reading: [[url, gender, name], …].
+   MP3 because iPhone Safari doesn't play WaniKani's Ogg files. */
+function pickAudio(list, reading){
+  const mp3 = (list || []).filter(a => a.content_type === "audio/mpeg" && a.url);
+  const main = mp3.filter(a => (a.metadata || {}).pronunciation === reading);
+  const out = [], actors = new Set();
+  for (const a of (main.length ? main : mp3)){
+    const m = a.metadata || {}, id = m.voice_actor_id ?? m.voice_actor_name ?? a.url;
+    if (actors.has(id)) continue;
+    actors.add(id);
+    out.push([a.url, m.gender || "", m.voice_actor_name || ""]);
+  }
+  return out.length ? out : undefined;
+}
+
 /* WaniKani vocabulary, trimmed to what the word lists need. */
 function toVocab(subs, maxLevel){
   const out = [], seen = new Set();
@@ -982,7 +1065,8 @@ function toVocab(subs, maxLevel){
       rs: (d.readings || []).filter(x => x.accepted_answer !== false).map(x => x.reading),
       ms: all.slice(0, 6), pos: d.parts_of_speech || [],
       cs: (d.context_sentences || []).slice(0, 2).map(c => [c.ja, c.en]),
-      u: d.document_url || "" });
+      u: d.document_url || "",
+      au: pickAudio(d.pronunciation_audios, r.reading) });
   }
   return out;
 }
@@ -1249,6 +1333,7 @@ function pushSheet(entry){
 }
 function closeSheet(){
   if (!SHEET) return;
+  stopAudio();
   SHEET.scrim.remove(); SHEET.sheet.remove();
   SHEET = null; STACK = [];
   document.body.style.overflow = "";
@@ -1263,6 +1348,7 @@ function sheetClick(e){
   if (k && BY_CHAR.get(k.dataset.kanji)) return openSheet(k.dataset.kanji);
 }
 function renderSheet(){
+  stopAudio();
   const { sheet } = SHEET, top = STACK[STACK.length - 1];
   if (top.t === "k"){
     const k = BY_CHAR.get(top.c);
@@ -1308,7 +1394,8 @@ function wordHTML(v){
     <button data-close aria-label="Close">✕</button></div>
   <div class="wordtop">
     <div class="big">${[...v.w].map(c => /[\u3040-\u30ff]/.test(c) ? `<span class="oku">${esc(c)}</span>` : esc(c)).join("")}</div>
-    <div class="yomi">${esc((v.rs && v.rs.length ? v.rs : [v.r]).join("、"))}</div>
+    <div class="yomi">${esc((v.rs && v.rs.length ? v.rs : [v.r]).join("、"))}${spkBtn(v.r, v.au, `Play ${v.w}`)}</div>
+    <div class="voice"></div>
     <div class="gl">${esc((v.ms && v.ms.length ? v.ms : [v.m]).join(", "))}</div>
     ${v.pos && v.pos.length ? `<div class="pos">${esc(v.pos.join(", "))}</div>` : ""}
   </div>
@@ -1338,8 +1425,8 @@ function detailHTML(k, withHead){
       : `<div class="square"><b>${esc(k.c)}</b></div>`}
   <div class="glosses">${esc(k.m.join(", "))}</div>
   <div class="readings">
-    ${k.on.length  ? `<i><span class="eyebrow">On</span>${esc(k.on.join("、"))}</i>` : ""}
-    ${k.kun.length ? `<i><span class="eyebrow">Kun</span>${esc(k.kun.join("、"))}</i>` : ""}
+    ${k.on.length  ? `<i><span class="eyebrow">On</span>${esc(k.on.join("、"))}${spkBtn(k.on.join("、"), null, "Play on’yomi")}</i>` : ""}
+    ${k.kun.length ? `<i><span class="eyebrow">Kun</span>${esc(k.kun.join("、"))}${spkBtn(k.kun.join("、"), null, "Play kun’yomi")}</i>` : ""}
   </div>
   ${parts ? `<div class="parts">${parts}</div>` : ""}
   ${kunWords(k).length ? `<section class="mn kunw"><span class="eyebrow">Kun’yomi words</span>
@@ -1947,6 +2034,7 @@ function startRevise(list){
 }
 
 async function showCard(){
+  stopAudio();
   const seq = ++cardSeq;
   pad = null;
   if (sIdx >= session.length && revising){
